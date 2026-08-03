@@ -1,0 +1,89 @@
+# Deterministic high-signal artifact filter (inspired by virtuoso-bridge-lite
+# snapshot_filter.yaml). Edit without code changes. NEVER pull binary waveforms
+# into LLM / Exception-plane payloads.
+#
+# Tags:
+#   [KEEP]        default include
+#   [NEVER]       explode size / no design info for ZTA
+#   [DEBUG-ONLY]  Exception plane may attach paths, not full content
+
+version: 1
+
+policy:
+  never_pull_globs:
+    - "*.raw"
+    - "wavedb/**"
+    - "modelParameter.info"
+    - "primitives.info.primitives"
+    - "subckts.info.subckts"
+  max_log_bytes_for_exception: 4000
+  prefer_scalars: true
+
+# Maestro / ADE style state — keep setup intent only
+maestro_sdb:
+  active_keep:
+    - currentmode
+    - jobcontrolmode
+    - corners
+    - tests
+    - vars
+    - parameters
+    - specs
+    - parametersets
+  active_drop:
+    - plottingoptions
+    - waveforms
+    - viewoptions
+    - resultscustomcols
+
+# Per-point netlist directory — design-semantic files only
+per_point_netlist:
+  keep:
+    - netlist              # main SPICE
+    - input.scs            # TB + analyses
+    - qpInformation.ils    # FOM expressions
+    - exprOutputs.json
+    - paramInfo.ils        # corner / point id
+  drop_comments:
+    - control              # scaffolding
+    - tmpNetlistFile
+    - si.env
+    - artistLogFile        # debug-only unless exception
+
+# Per-point psf — text results; no binary
+per_point_psf:
+  keep:
+    - spectre.out
+    - logFile
+    - dcOp.dc
+    - dcOpInfo.info
+    - variables_file
+    - "*.ac"
+    - "*.stb"
+    - "*.noise"
+  never:
+    - "*.raw"
+    - wavedb
+
+# Spectre run defaults for zero-token / low-bandwidth execution
+spectre_defaults:
+  output_format: psfascii
+  mode: ax                 # daily; use aps for sign-off
+  save_mode: selected      # never allpub in production sweeps
+  strobeoutput: strobeonly # clocked designs: huge size win
+  timeout_s: 3600
+  bake_parameters_into_netlist: true  # Spectre 21.1 -param is broken
+
+# Scalar FOMs Execution extracts (never full series into KG)
+scalar_metrics:
+  - phase_margin
+  - gain_margin
+  - dc_gain
+  - ugb
+  - power
+  - iq
+  - psrr
+  - cmrr
+  - offset
+  - settling_time
+  - slew_rate

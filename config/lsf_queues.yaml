@@ -1,0 +1,161 @@
+# LSF queue policy for ZTA Execution Plane (0 tokens).
+# Map workflow stages → named queues, resources, and log roots.
+#
+# Override per-site without code changes. Env expansion:
+#   ${ZTA_LSF_LOG_ROOT}  ${HOME}  ${LSB_JOBID}
+
+version: 1
+
+# Global defaults applied when a queue block omits a field
+defaults:
+  project: "zta_ams"
+  # LSF job name prefix (helps bjobs -J filters)
+  job_name_prefix: "zta"
+  # Where LSF stdout/stderr and ZTA sidecars live
+  log_root: "${ZTA_LSF_LOG_ROOT:-${HOME}/zta_lsf_logs}"
+  # Default wall-clock (minutes) if queue has no limit
+  runtime_limit_min: 240
+  # Requeue on host fail (LSF -Q or bmod policies are site-specific)
+  requeue: false
+  # Capture LSF accounting on completion
+  track_accounting: true
+
+# Named queues used by activities / scenarios
+queues:
+  # Short interactive / compile / migration SKILL wrappers
+  interactive:
+    queue: "interactive"
+    # bsub -q value (may equal the key or a site-specific name)
+    bsub_queue: "${ZTA_LSF_Q_INTERACTIVE:-interactive}"
+    runtime_limit_min: 30
+    slots: 1
+    memory_mb: 4096
+    # Prefer local / low-latency hosts for CIW-adjacent work
+    res_req: "span[hosts=1]"
+    app_profile: null
+
+  # Spectre / HSPICE batch (single-corner or serial opt step)
+  spectre:
+    queue: "spectre"
+    bsub_queue: "${ZTA_LSF_Q_SPECTRE:-spectre}"
+    runtime_limit_min: 360
+    slots: 4
+    memory_mb: 16384
+    res_req: "span[hosts=1] rusage[mem=16384]"
+    # Spectre license reservation string (site-specific; optional)
+    # rusage may include license: rusage[spectre=1:duration=1]
+    license_res: "${ZTA_LSF_SPECTRE_LICENSE:-}"
+    app_profile: "spectre"
+
+  # Parallel PVT / monte-carlo fan-out (many short-medium jobs)
+  spectre_pvt:
+    queue: "spectre_pvt"
+    bsub_queue: "${ZTA_LSF_Q_SPECTRE_PVT:-spectre}"
+    runtime_limit_min: 180
+    slots: 2
+    memory_mb: 8192
+    res_req: "span[hosts=1] rusage[mem=8192]"
+    license_res: "${ZTA_LSF_SPECTRE_LICENSE:-}"
+    app_profile: "spectre"
+    # Prefer high-throughput scheduling
+    exclusive: false
+
+  # Layout PEX / LVS / DRC (often longer, larger memory)
+  pex:
+    queue: "pex"
+    bsub_queue: "${ZTA_LSF_Q_PEX:-pex}"
+    runtime_limit_min: 720
+    slots: 8
+    memory_mb: 65536
+    res_req: "span[hosts=1] rusage[mem=65536]"
+    app_profile: "calibre"
+
+  # Long-running optimization campaigns (wrapper that launches many sims)
+  optimize:
+    queue: "optimize"
+    bsub_queue: "${ZTA_LSF_Q_OPTIMIZE:-spectre}"
+    runtime_limit_min: 1440
+    slots: 1
+    memory_mb: 8192
+    res_req: "span[hosts=1]"
+    app_profile: null
+
+# Scenario → which queue + wait policy (bsub vs bsub+bwait)
+scenarios:
+  # Activity blocks until job finishes (optimizer step, migration)
+  sync_wait:
+    queue_key: spectre
+    wait_mode: bwait          # bsub then bwait -w 'ended(jobid)'
+    poll_fallback_s: 30       # if bwait unavailable, bjobs poll interval
+    max_wait_s: 14400
+
+  # Submit only; Temporal/activity records job id and continues
+  async_submit:
+    queue_key: spectre_pvt
+    wait_mode: none
+    max_wait_s: 0
+
+  # Fan-out N corners: bsub each (or array), then bwait on all
+  parallel_fanout:
+    queue_key: spectre_pvt
+    wait_mode: bwait_all      # wait until every job id ends
+    poll_fallback_s: 20
+    max_wait_s: 21600
+    # Prefer job arrays when site allows: bsub -J name[1-N]
+    prefer_job_array: true
+
+  # Stage B depends on stage A: bsub -w 'done(A)'
+  dependency_chain:
+    queue_key: spectre
+    wait_mode: bwait
+    dependency_expr: "done({parent_job_id})"
+    max_wait_s: 21600
+
+  # PEX after schematic freeze
+  pex_sync:
+    queue_key: pex
+    wait_mode: bwait
+    max_wait_s: 43200
+
+  # Interactive SKILL / short scripts
+  interactive_sync:
+    queue_key: interactive
+    wait_mode: bwait
+    max_wait_s: 1800
+
+# Log file layout (tracked for every job)
+#   {log_root}/{workflow_id}/{job_name}.{job_id}.(out|err|lsf|meta.json)
+log_layout:
+  stdout_suffix: ".out"
+  stderr_suffix: ".err"
+  # LSF often also writes job.out under -o; we set -o/-e explicitly
+  lsf_event_suffix: ".lsf"
+  meta_suffix: ".meta.json"
+  # Keep spectre.out / logFile paths inside job work dir as secondary logs
+  secondary_globs:
+    - "spectre.out"
+    - "logFile"
+    - "*.log"
+    - "si.foregnd.log"
+
+# Job tracking store (Execution plane — not LLM)
+tracking:
+  # File-backed registry under log_root (swap for Redis/DB in production)
+  backend: file
+  registry_name: "zta_lsf_registry.jsonl"
+  # Fields always recorded
+  record_fields:
+    - job_id
+    - job_name
+    - queue
+    - scenario
+    - status
+    - submit_time
+    - end_time
+    - exit_code
+    - stdout_path
+    - stderr_path
+    - work_dir
+    - command
+    - workflow_id
+    - design_id
